@@ -1,7 +1,17 @@
 <section class="makers full-width" data-section-id="{{ section.id }}">
   <div class="makers__inner">
     <div class="makers__image-wrap">
-      {% if section.settings.image %}
+      {% if section.settings.image_asset != blank %}
+        <img
+          src="{{ section.settings.image_asset | asset_url }}"
+          alt="{{ section.settings.maker_name | escape }}"
+          loading="lazy"
+          decoding="async"
+          width="731"
+          height="1024"
+          class="makers__image makers__image--lower"
+        >
+      {% elsif section.settings.image %}
         {% render 'responsive-img',
           image: section.settings.image,
           alt: section.settings.maker_name,
@@ -94,6 +104,10 @@
     display: block;
   }
 
+  .makers__image--lower {
+    object-position: center 78%;
+  }
+
   .makers__fallback {
     background: linear-gradient(135deg, var(--color-accent-light), var(--color-border-light));
   }
@@ -182,6 +196,12 @@
   "tag": "section",
   "class": "shopify-section",
   "settings": [
+    {
+      "type": "text",
+      "id": "image_asset",
+      "label": "Theme image",
+      "info": "Filename in theme assets. Used instead of the image picker when set."
+    },
     {
       "type": "image_picker",
       "id": "image",
