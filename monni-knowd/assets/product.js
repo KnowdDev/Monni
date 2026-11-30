@@ -205,6 +205,8 @@ class ProductPage {
     const main = gallery?.querySelector('.media-gallery__main');
     if (main && window.matchMedia('(max-width: 989px)').matches) {
       main.scrollTo({ left: main.clientWidth * index, behavior: 'smooth' });
+    } else if (slides[index] && window.matchMedia('(min-width: 990px)').matches) {
+      slides[index].scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 
@@ -214,26 +216,18 @@ class ProductPage {
     if (!variantSelector) return;
 
     const inputs = variantSelector.querySelectorAll('.product-page__variant-input');
-    const swatches = variantSelector.querySelectorAll('.product-page__variant-swatch');
 
     inputs.forEach((input) => {
       input.addEventListener('change', () => {
         const fieldset = input.closest('fieldset');
         fieldset?.querySelectorAll('.product-page__variant-swatch').forEach((swatch) => {
-          swatch.classList.toggle('is-selected', swatch.dataset.value === input.value);
+          const isMatch = swatch.dataset.value
+            ? swatch.dataset.value === input.value
+            : swatch.htmlFor === input.id;
+          swatch.classList.toggle('is-selected', isMatch);
         });
 
         this.applyVariant(this.getSelectedVariant());
-      });
-    });
-
-    swatches.forEach((swatch) => {
-      swatch.addEventListener('click', () => {
-        const input = document.getElementById(swatch.htmlFor);
-        if (input && !input.checked) {
-          input.checked = true;
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        }
       });
     });
   }
@@ -346,6 +340,14 @@ class ProductPage {
 
     const backInStock = this.productPage.querySelector('[data-back-in-stock]');
     if (backInStock) backInStock.hidden = available;
+
+    document.dispatchEvent(new CustomEvent('variant:availability', {
+      detail: {
+        variant_id: variant ? variant.id : '',
+        variant_title: variant ? (variant.title || (variant.options || []).filter(Boolean).join(' / ')) : '',
+        available: available,
+      },
+    }));
 
     const bodyInput = this.productPage.querySelector('[data-back-in-stock-body]');
     if (bodyInput && variant) {
@@ -597,6 +599,9 @@ class ProductForm {
       setButtonText(originalText);
       submitButton.setAttribute('aria-invalid', 'true');
       submitButton.dataset.cartError = error?.message || 'Could not add to cart. Please try again.';
+      document.dispatchEvent(new CustomEvent('cart:error', {
+        detail: { message: error?.message || 'Could not add to cart' },
+      }));
     }
   }
 }

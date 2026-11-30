@@ -1,20 +1,22 @@
 /**
- * Deferred Google tag — paste into Shopify Admin as a CUSTOM pixel.
+ * MONNI — GTM / Google Ads deferred custom pixel (Customer Events → "GTM deferred")
  *
- * Admin → Settings → Customer events → Add custom pixel
- * Name: GTM deferred
- * Permissions: Marketing + Analytics → Connect
+ * Replaces the Google & YouTube app pixel in Shopify's sandbox so gtag.js never
+ * blocks storefront first paint, while firing the exact Google Ads Purchase
+ * conversion (AW-16826543864/a_yzCOfF7bkdEPjdwtc-) on checkout_completed so
+ * PMax and Search receive live purchase values.
  *
- * Keep Google & YouTube app CONVERSION MEASUREMENT OFF (feeds stay; no duplicate gtag).
- *
- * Tag: Tea & Tonic Matakana
- * IDs: AW-16826543864, GT-TQT9B5FH
+ * INSTALL
+ * 1. Shopify Admin → Settings → Customer events → GTM deferred
+ *    https://admin.shopify.com/store/tea-tonic-matakana/settings/customer_events
+ * 2. Replace contents with this entire file → Save
  */
 (function () {
   var loaded = false;
   var loading = false;
   var waiters = [];
-  var ids = ['AW-16826543864', 'GT-TQT9B5FH'];
+  var ids = ['AW-16826543864', 'GT-5RFWJ4S9'];
+  var ADS_PURCHASE_SEND_TO = 'AW-16826543864/a_yzCOfF7bkdEPjdwtc-';
 
   function runGtag(fn) {
     if (loaded && window.gtag) fn();
@@ -30,17 +32,18 @@
   function loadGtag() {
     if (loaded || loading) return;
     loading = true;
+    window.dataLayer = window.dataLayer || [];
+    function gtag() { window.dataLayer.push(arguments); }
+    window.gtag = gtag;
+    gtag('js', new Date());
+    ids.forEach(function (id) {
+      gtag('config', id, { send_page_view: false });
+    });
+
     var s = document.createElement('script');
     s.async = true;
     s.src = 'https://www.googletagmanager.com/gtag/js?id=' + ids[0];
     s.onload = function () {
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      window.gtag = gtag;
-      gtag('js', new Date());
-      ids.forEach(function (id) {
-        gtag('config', id, { send_page_view: false });
-      });
       loaded = true;
       flush();
     };
@@ -105,26 +108,28 @@
     });
   });
 
-  analytics.subscribe('checkout_started', function (event) {
-    ensureGtag();
-    var checkout = event.data && event.data.checkout;
-    runGtag(function () {
-      gtag('event', 'begin_checkout', {
-        currency: checkout && checkout.currencyCode,
-        value: checkout && checkout.totalPrice && checkout.totalPrice.amount
-      });
-    });
-  });
-
   analytics.subscribe('checkout_completed', function (event) {
     ensureGtag();
     var checkout = event.data && event.data.checkout;
     if (!checkout) return;
+    var orderId = (checkout.order && checkout.order.id) || checkout.token || '';
+    var totalVal = checkout.totalPrice ? parseFloat(checkout.totalPrice.amount) : 0;
+    var currency = checkout.currencyCode || (checkout.totalPrice && checkout.totalPrice.currencyCode) || 'NZD';
+
     runGtag(function () {
+      // 1. Google Ads primary Purchase conversion (feeds PMax & Search bidding)
+      gtag('event', 'conversion', {
+        send_to: ADS_PURCHASE_SEND_TO,
+        value: isNaN(totalVal) ? 0 : totalVal,
+        currency: currency,
+        transaction_id: orderId
+      });
+
+      // 2. GA4 purchase event
       gtag('event', 'purchase', {
-        transaction_id: checkout.order && checkout.order.id,
-        currency: checkout.currencyCode,
-        value: checkout.totalPrice && checkout.totalPrice.amount,
+        transaction_id: orderId,
+        currency: currency,
+        value: isNaN(totalVal) ? 0 : totalVal,
         tax: checkout.totalTax && checkout.totalTax.amount,
         shipping: checkout.shippingLine && checkout.shippingLine.price && checkout.shippingLine.price.amount
       });

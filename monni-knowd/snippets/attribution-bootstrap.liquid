@@ -7,7 +7,7 @@
   (function () {
     var KEYS = [
       'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
-      'gclid', 'gbraid', 'wbraid', 'gad_source', 'landing_page', 'ph_distinct_id'
+      'gclid', 'gbraid', 'wbraid', 'gad_source', 'gad_campaignid', 'landing_page', 'ph_distinct_id'
     ];
     var STORAGE_KEY = 'monni_attribution';
 
@@ -19,7 +19,14 @@
         var v = params.get(k);
         if (v) out[k] = v;
       });
-      if (out.gclid || out.gbraid || (out.utm_source && String(out.utm_source).toLowerCase() === 'google')) {
+      var isPaidGoogle = !!(out.gclid || out.gbraid || out.wbraid || out.gad_source === '1');
+      if (isPaidGoogle && (!out.utm_medium || out.utm_medium === 'product_sync' || out.utm_campaign === 'sag_organic')) {
+        out.utm_source = 'google';
+        out.utm_medium = 'pmax_shopping';
+        out.utm_campaign = out.gad_campaignid || 'pmax_shopping';
+        if (out.utm_content === 'sag_organic') out.utm_content = 'shopping_feed';
+      }
+      if (isPaidGoogle || (out.utm_source && String(out.utm_source).toLowerCase() === 'google')) {
         out.landing_page = window.location.pathname;
       }
       return out;

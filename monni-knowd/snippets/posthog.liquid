@@ -7,6 +7,8 @@
   3. Same distinct_id as attribution-bootstrap so events + cart attrs join
 
   Funnel: $pageview · Product Viewed · Added to Cart · Checkout Started · Purchase
+  Page decisions: Page Left · Buy Box Seen · Collection Product Clicked ·
+  Variant Selected · Add to Cart Failed · Restock Requested
   Purchase = pixels/posthog-checkout.js (Customer Events)
 {%- endcomment -%}
 {%- liquid
@@ -56,13 +58,20 @@
 
     function readUrlOnce() {
       var params = new URLSearchParams(window.location.search);
-      var keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'gad_source'];
+      var keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'gad_source', 'gad_campaignid'];
       var once = {};
       for (var i = 0; i < keys.length; i++) {
         var v = params.get(keys[i]);
         if (v) once[keys[i]] = v;
       }
-      if (params.get('gclid') || params.get('gbraid') || (params.get('utm_source') && params.get('utm_source').toLowerCase() === 'google')) {
+      var isPaidGoogle = !!(once.gclid || once.gbraid || once.wbraid || once.gad_source === '1');
+      if (isPaidGoogle && (!once.utm_medium || once.utm_medium === 'product_sync' || once.utm_campaign === 'sag_organic')) {
+        once.utm_source = 'google';
+        once.utm_medium = 'pmax_shopping';
+        once.utm_campaign = once.gad_campaignid || 'pmax_shopping';
+        if (once.utm_content === 'sag_organic') once.utm_content = 'shopping_feed';
+      }
+      if (isPaidGoogle || (once.utm_source && once.utm_source.toLowerCase() === 'google')) {
         once.landing_page = window.location.pathname;
         once.landing_url = window.location.href.split('#')[0];
       }
@@ -98,6 +107,7 @@
           props.product_compare_at_price = {{ product.compare_at_price | money_without_currency | json }};
           props.product_available = {{ product.available | json }};
           props.product_tags = {{ product.tags | json }};
+          props.variant_count = {{ product.variants.size }};
           {%- if product.selected_or_first_available_variant -%}
             {%- assign ph_v = product.selected_or_first_available_variant -%}
             props.variant_id = '{{ ph_v.id }}';
@@ -135,6 +145,32 @@
     }
 
     /* Immediate analytics without loading ~80KiB array.js */
+    function deviceContext() {
+      var ua = navigator.userAgent || '';
+      var type = 'Desktop';
+      if (/iPad|Tablet|PlayBook|Silk/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) type = 'Tablet';
+      else if (/Mobi|Android|iPhone|iPod/i.test(ua)) type = 'Mobile';
+      var os = 'Other';
+      if (/iPhone|iPad|iPod/.test(ua)) os = 'iOS';
+      else if (/Android/.test(ua)) os = 'Android';
+      else if (/Mac OS X/.test(ua)) os = 'Mac OS X';
+      else if (/Windows/.test(ua)) os = 'Windows';
+      var browser = 'Other';
+      if (/Edg\//.test(ua)) browser = 'Microsoft Edge';
+      else if (/Chrome\//.test(ua)) browser = 'Chrome';
+      else if (/Safari\//.test(ua)) browser = 'Safari';
+      else if (/Firefox\//.test(ua)) browser = 'Firefox';
+      return {
+        $device_type: type,
+        $os: os,
+        $browser: browser,
+        $screen_width: window.screen ? window.screen.width : 0,
+        $screen_height: window.screen ? window.screen.height : 0,
+        $viewport_width: window.innerWidth || 0,
+        $viewport_height: window.innerHeight || 0
+      };
+    }
+
     function beaconCapture(event, properties) {
       try {
         var body = JSON.stringify({
@@ -143,8 +179,8 @@
           properties: Object.assign({
             distinct_id: getDistinctId(),
             $lib: 'monni-beacon',
-            $lib_version: '1.0.0'
-          }, properties || {}),
+            $lib_version: '1.1.0'
+          }, deviceContext(), properties || {}),
           timestamp: new Date().toISOString()
         });
         var url = API_HOST + '/i/v0/e/';
@@ -167,15 +203,90 @@
           product_type: props.product_type,
           product_vendor: props.product_vendor,
           product_price: props.product_price,
+          product_available: props.product_available,
           variant_id: props.variant_id,
           variant_title: props.variant_title,
           variant_price: props.variant_price,
+          variant_available: props.variant_available,
+          variant_count: props.variant_count,
           collection_handles: props.collection_handles
         });
       }
     }
 
+    window.__monniBeacon = beaconCapture;
     fireImmediateAnalytics();
+
+    var pageStarted = Date.now();
+    var maxScrollPct = 0;
+    var sawBuyBox = false;
+    var pageLeftSent = false;
+
+    function scrollPct() {
+      var doc = document.documentElement;
+      var scrollable = doc.scrollHeight - window.innerHeight;
+      if (scrollable <= 0) return 100;
+      return Math.max(0, Math.min(100, Math.round((window.scrollY / scrollable) * 100)));
+    }
+
+    window.addEventListener('scroll', function () {
+      var pct = scrollPct();
+      if (pct > maxScrollPct) maxScrollPct = pct;
+    }, { passive: true });
+
+    function watchBuyBox() {
+      var add = document.querySelector('[data-add-to-cart]');
+      var restock = document.querySelector('[data-back-in-stock]');
+      var el = add && !add.hidden ? add : restock;
+      if (!el || el.hidden || !('IntersectionObserver' in window)) return;
+      var observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          sawBuyBox = true;
+          var props = pageProps();
+          var isAdd = el.hasAttribute('data-add-to-cart') && !el.hidden;
+          beaconCapture('Buy Box Seen', {
+            product_handle: props.product_handle,
+            product_title: props.product_title,
+            product_vendor: props.product_vendor,
+            buy_box: isAdd ? 'add_to_cart' : 'restock',
+            variant_available: el.getAttribute('data-available') !== 'false' && isAdd,
+            product_available: props.product_available
+          });
+          observer.disconnect();
+        });
+      }, { threshold: 0.4 });
+      observer.observe(el);
+    }
+
+    if (IS_PRODUCT) {
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchBuyBox);
+      else watchBuyBox();
+    }
+
+    function sendPageLeft() {
+      if (pageLeftSent) return;
+      pageLeftSent = true;
+      var props = pageProps();
+      beaconCapture('Page Left', {
+        path: props.path,
+        shopify_page_type: props.shopify_page_type,
+        product_handle: props.product_handle,
+        product_vendor: props.product_vendor,
+        collection_handle: props.collection_handle,
+        search_terms: props.search_terms,
+        seconds_on_page: Math.round((Date.now() - pageStarted) / 1000),
+        max_scroll_pct: Math.max(maxScrollPct, scrollPct()),
+        saw_buy_box: sawBuyBox,
+        product_available: props.product_available,
+        variant_available: props.variant_available
+      });
+    }
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') sendPageLeft();
+    });
+    window.addEventListener('pagehide', sendPageLeft);
 
     function bootPostHog() {
       if (window.__phBooted) return;

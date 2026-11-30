@@ -4,26 +4,18 @@
  * Theme PostHog covers browse → Product Viewed → Added to Cart → Checkout Started.
  * Shopify checkout / thank-you cannot run theme JS, so Purchase must come from here.
  *
- * Init PostHog ONLY inside event callbacks so array.js is not loaded on every
- * storefront page (avoids doubling the theme snippet).
+ * Uses direct HTTP capture (/i/v0/e/) instead of injecting array.js — Shopify's
+ * strict Customer Events sandbox iframe has no <script> tags, which caused the
+ * previous snippet's getElementsByTagName('script')[0].parentNode call to throw.
  *
  * INSTALL
- * 1. Shopify Admin → Settings → Customer events → Add custom pixel
- * 2. Name: "PostHog Checkout"
+ * 1. Shopify Admin → Settings → Customer events → PostHog Checkout
  *    https://admin.shopify.com/store/tea-tonic-matakana/settings/customer_events
- * 3. Paste this entire file
- * 4. Connect / Save
- *
- * Funnel names (locked for ads sprints):
- *   checkout_completed → Purchase
- *   checkout_started   → Checkout Started
+ * 2. Replace contents with this entire file → Save
  */
 (function () {
-  var POSTHOG_KEY = 'phc_AAJHNqhULC9nsSjFNwWcXb2YBoPBHAEymLofatPXJogg';
-  var API_HOST = 'https://eu.i.posthog.com';
-  var booting = false;
-  var readyQueue = [];
-  var bootDistinctId = null;
+  var API_KEY = 'phc_AAJHNqhULC9nsSjFNwWcXb2YBoPBHAEymLofatPXJogg';
+  var CAPTURE_URL = 'https://eu.i.posthog.com/i/v0/e/';
 
   function attrMap(checkout) {
     var out = {};
@@ -32,83 +24,15 @@
       var a = attrs[i];
       if (!a) continue;
       var key = a.key || a.name;
-      if (key) out[key] = a.value;
+      if (key && a.value) out[key] = a.value;
+    }
+    var isPaidGoogle = !!(out.gclid || out.gbraid || out.wbraid || out.gad_source === '1');
+    if (isPaidGoogle && (!out.utm_medium || out.utm_medium === 'product_sync' || out.utm_campaign === 'sag_organic')) {
+      out.utm_source = 'google';
+      out.utm_medium = 'pmax_shopping';
+      out.utm_campaign = out.gad_campaignid || 'pmax_shopping';
     }
     return out;
-  }
-
-  function whenReady(fn, distinctId) {
-    if (window.posthog && typeof window.posthog.capture === 'function' && window.posthog.__loaded) {
-      fn(window.posthog);
-      return;
-    }
-    readyQueue.push(fn);
-    if (distinctId && !bootDistinctId) bootDistinctId = distinctId;
-    if (booting) return;
-    booting = true;
-
-    !(function (t, e) {
-      var o, n, p, r;
-      e.__SV ||
-        ((window.posthog = e),
-        (e._i = []),
-        (e.init = function (i, s, a) {
-          function g(t, e) {
-            var o = e.split('.');
-            2 == o.length && ((t = t[o[0]]), (e = o[1]));
-            t[e] = function () {
-              t.push([e].concat(Array.prototype.slice.call(arguments, 0)));
-            };
-          }
-          ((p = t.createElement('script')).type = 'text/javascript'),
-            (p.crossOrigin = 'anonymous'),
-            (p.async = true),
-            (p.src =
-              s.api_host.replace('.i.posthog.com', '-assets.i.posthog.com') +
-              '/static/array.js'),
-            (r = t.getElementsByTagName('script')[0]).parentNode.insertBefore(p, r);
-          var u = e;
-          for (
-            void 0 !== a ? (u = e[a] = []) : (a = 'posthog'),
-              u.people = u.people || [],
-              u.toString = function (t) {
-                var e = 'posthog';
-                return ('posthog' !== a && (e += '.' + a), t || (e += ' (stub)'), e);
-              },
-              u.people.toString = function () {
-                return u.toString(1) + '.people (stub)';
-              },
-              o =
-                'capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagResult reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId'.split(
-                  ' '
-                ),
-              n = 0;
-            n < o.length;
-            n++
-          )
-            g(u, o[n]);
-          e._i.push([i, s, a]);
-        }),
-        (e.__SV = 1));
-    })(document, window.posthog || []);
-
-    var initOpts = {
-      api_host: API_HOST,
-      defaults: '2026-05-30',
-      capture_pageview: false,
-      autocapture: false,
-      disable_session_recording: true,
-      loaded: function (ph) {
-        var q = readyQueue.splice(0, readyQueue.length);
-        for (var i = 0; i < q.length; i++) {
-          try {
-            q[i](ph);
-          } catch (err) {}
-        }
-      },
-    };
-    if (bootDistinctId) initOpts.bootstrap = { distinctID: bootDistinctId };
-    posthog.init(POSTHOG_KEY, initOpts);
   }
 
   function money(amountObj) {
@@ -136,32 +60,68 @@
     });
   }
 
-  function applyAttribution(ph, checkout) {
-    var attrs = attrMap(checkout);
-    var once = {};
-    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'gad_source', 'landing_page'].forEach(function (k) {
-      if (attrs[k]) once[k] = attrs[k];
-    });
-    if (Object.keys(once).length) ph.register_once(once);
-    var email = checkout && checkout.email;
-    if (email) {
-      ph.identify(email, {
-        email: email,
-        shopify_customer_id: (checkout.order && checkout.order.customer && checkout.order.customer.id) || '',
+  function sendEvent(eventName, distinctId, properties, timestamp) {
+    try {
+      var payload = JSON.stringify({
+        api_key: API_KEY,
+        event: eventName,
+        distinct_id: distinctId,
+        properties: Object.assign(
+          {
+            distinct_id: distinctId,
+            $lib: 'monni-checkout-pixel',
+            $lib_version: '2.0.0',
+          },
+          properties || {}
+        ),
+        timestamp: timestamp || new Date().toISOString(),
       });
+      fetch(CAPTURE_URL, {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function resolveDistinctId(checkout, attrs, event) {
+    return (
+      (checkout && checkout.email) ||
+      attrs.ph_distinct_id ||
+      (event && event.clientId) ||
+      'anon_' + Date.now()
+    );
+  }
+
+  function identifyIfEmail(checkout, attrs, timestamp) {
+    var email = checkout && checkout.email;
+    if (!email) return;
+    var setProps = {
+      email: email,
+      shopify_customer_id: (checkout.order && checkout.order.customer && checkout.order.customer.id) || '',
+    };
+    var props = { $set: setProps };
+    if (attrs.ph_distinct_id && attrs.ph_distinct_id !== email) {
+      props.$anon_distinct_id = attrs.ph_distinct_id;
     }
-    return attrs;
+    sendEvent('$identify', email, props, timestamp);
   }
 
   analytics.subscribe('checkout_completed', function (event) {
     var checkout = event.data && event.data.checkout;
     if (!checkout) return;
     var attrs = attrMap(checkout);
-    whenReady(function (ph) {
-      applyAttribution(ph, checkout);
-      var order = checkout.order || {};
-      var total = checkout.totalPrice || {};
-      ph.capture('Purchase', {
+    var order = checkout.order || {};
+    var total = checkout.totalPrice || {};
+    var distinctId = resolveDistinctId(checkout, attrs, event);
+
+    identifyIfEmail(checkout, attrs, event.timestamp);
+
+    sendEvent(
+      'Purchase',
+      distinctId,
+      {
         value: money(total),
         revenue: money(total),
         currency: total.currencyCode || 'NZD',
@@ -175,22 +135,32 @@
         utm_source: attrs.utm_source || '',
         utm_medium: attrs.utm_medium || '',
         utm_campaign: attrs.utm_campaign || '',
+        utm_content: attrs.utm_content || '',
+        utm_term: attrs.utm_term || '',
         gclid: attrs.gclid || '',
+        gbraid: attrs.gbraid || '',
+        gad_source: attrs.gad_source || '',
+        landing_page: attrs.landing_page || '',
         source: 'shopify_customer_events',
         shopify_client_id: event.clientId || '',
-        created_at: event.timestamp || '',
-      });
-    }, attrs.ph_distinct_id);
+      },
+      event.timestamp
+    );
   });
 
   analytics.subscribe('checkout_started', function (event) {
     var checkout = event.data && event.data.checkout;
     if (!checkout) return;
     var attrs = attrMap(checkout);
-    whenReady(function (ph) {
-      applyAttribution(ph, checkout);
-      var total = checkout.totalPrice || {};
-      ph.capture('Checkout Started', {
+    var total = checkout.totalPrice || {};
+    var distinctId = resolveDistinctId(checkout, attrs, event);
+
+    identifyIfEmail(checkout, attrs, event.timestamp);
+
+    sendEvent(
+      'Checkout Started',
+      distinctId,
+      {
         value: money(total),
         currency: total.currencyCode || 'NZD',
         item_count: (checkout.lineItems || []).reduce(function (n, i) {
@@ -198,10 +168,13 @@
         }, 0),
         products: mapLineItems(checkout),
         utm_source: attrs.utm_source || '',
+        utm_medium: attrs.utm_medium || '',
         utm_campaign: attrs.utm_campaign || '',
+        gclid: attrs.gclid || '',
         source: 'shopify_customer_events',
         shopify_client_id: event.clientId || '',
-      });
-    }, attrs.ph_distinct_id);
+      },
+      event.timestamp
+    );
   });
 })();

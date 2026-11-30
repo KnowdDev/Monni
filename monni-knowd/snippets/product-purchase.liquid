@@ -27,6 +27,10 @@
   endif
 
   assign type_down = product.type | downcase
+  assign is_skincare = false
+  if product.tags contains 'beauty' or product.tags contains 'skincare' or type_down contains 'beauty' or type_down contains 'skin' or type_down contains 'face' or type_down contains 'body' or type_down contains 'fragrance'
+    assign is_skincare = true
+  endif
   assign pair_heading = 'Pair it with'
   if product.tags contains 'beauty' or product.tags contains 'wellness' or type_down contains 'beauty' or type_down contains 'skin' or type_down contains 'tea'
     assign pair_heading = 'Complete the ritual'
@@ -207,7 +211,7 @@
                 <div class="product-page__variant-options">
                   {%- for value in option.values -%}
                     <input type="radio" id="{{ section.id }}-{{ option.position }}-{{ forloop.index0 }}" name="{{ option.name }}" value="{{ value | escape }}" {% if option.selected_value == value %}checked{% endif %} class="product-page__variant-input visually-hidden">
-                    <label for="{{ section.id }}-{{ option.position }}-{{ forloop.index0 }}" class="product-page__variant-swatch{% if option.selected_value == value %} is-selected{% endif %}">{{ value }}</label>
+                    <label for="{{ section.id }}-{{ option.position }}-{{ forloop.index0 }}" data-value="{{ value | escape }}" class="product-page__variant-swatch{% if option.selected_value == value %} is-selected{% endif %}">{{ value }}</label>
                   {%- endfor -%}
                 </div>
               </fieldset>
@@ -261,7 +265,13 @@
   </div>
 
   <p class="product-page__afterpay">Or 4 payments of <span data-afterpay-amount>{{ quarter | money }}</span> with Afterpay</p>
-  <p class="product-page__shipnote">Free NZ shipping over $250 · We ship to NZ &amp; Australia</p>
+  <p class="product-page__shipnote">
+    {%- if made_to_order -%}
+      Ships within 4 weeks · Free NZ shipping over $250 · NZ &amp; Australia
+    {%- else -%}
+      Dispatched from Matakana in 2–5 working days · Free NZ shipping over $250
+    {%- endif -%}
+  </p>
 
   <div class="product-page__folds">
     {%- unless product.gift_card? -%}
@@ -305,8 +315,10 @@
       <div class="product-page__fold-body">
         {%- if made_to_order -%}
           <p>Made to order, please allow up to 4 weeks before dispatch. Unworn pieces with tags can be returned for store credit. See <a href="/policies/shipping-policy">Shipping + Delivery</a> and <a href="/policies/refund-policy">Returns</a>.</p>
-        {%- else -%}
+        {%- elsif is_skincare -%}
           <p>Usually delivered within 2–5 working days. Opened skincare can't be returned unless faulty. See <a href="/policies/shipping-policy">Shipping + Delivery</a> and <a href="/policies/refund-policy">Returns</a>.</p>
+        {%- else -%}
+          <p>Usually delivered within 2–5 working days across NZ &amp; Australia. See <a href="/policies/shipping-policy">Shipping + Delivery</a> and <a href="/policies/refund-policy">Returns</a>.</p>
         {%- endif -%}
       </div>
     </details>

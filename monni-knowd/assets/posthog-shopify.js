@@ -3,6 +3,8 @@
  *
  * Funnel (must match pixels/posthog-checkout.js and ads sprint queries):
  *   Product Viewed · Added to Cart · Checkout Started
+ * Page decisions (beacon, same names as snippets/posthog.liquid):
+ *   Collection Product Clicked · Variant Selected · Add to Cart Failed · Restock Requested
  * Purchase is Customer Events only (checkout / thank-you cannot run theme JS).
  *
  * Attribution: persist utm_* / gclid / gbraid / wbraid first-touch onto cart
@@ -26,6 +28,7 @@
     'gbraid',
     'wbraid',
     'gad_source',
+    'gad_campaignid',
     'landing_page',
     'ph_distinct_id'
   ];
@@ -118,7 +121,14 @@
       var v = params.get(k);
       if (v) out[k] = v;
     });
-    if (out.gclid || out.gbraid || (out.utm_source && String(out.utm_source).toLowerCase() === 'google')) {
+    var isPaidGoogle = !!(out.gclid || out.gbraid || out.wbraid || out.gad_source === '1');
+    if (isPaidGoogle && (!out.utm_medium || out.utm_medium === 'product_sync' || out.utm_campaign === 'sag_organic')) {
+      out.utm_source = 'google';
+      out.utm_medium = 'pmax_shopping';
+      out.utm_campaign = out.gad_campaignid || 'pmax_shopping';
+      if (out.utm_content === 'sag_organic') out.utm_content = 'shopping_feed';
+    }
+    if (isPaidGoogle || (out.utm_source && String(out.utm_source).toLowerCase() === 'google')) {
       out.landing_page = window.location.pathname;
     }
     return out;
@@ -229,6 +239,71 @@
   if (window.location.pathname === '/cart') {
     safeCapture('cart_viewed', { source: 'cart_page' });
   }
+
+  function beacon(event, properties) {
+    if (typeof window.__monniBeacon === 'function') window.__monniBeacon(event, properties || {});
+  }
+
+  function productHandleFromPath() {
+    var parts = window.location.pathname.split('/');
+    if (parts[1] === 'products' && parts[2]) return decodeURIComponent(parts[2]);
+    return '';
+  }
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!(target instanceof Element)) return;
+    var link = target.closest('a.card-product__image-link, a.card-product__info-link');
+    if (!link) return;
+    var href = link.getAttribute('href') || '';
+    var match = href.match(/\/products\/([^/?#]+)/);
+    if (!match) return;
+    var card = link.closest('article.card-product');
+    var cards = card && card.parentElement ? card.parentElement.querySelectorAll('article.card-product') : [];
+    var position = 0;
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i] === card) { position = i + 1; break; }
+    }
+    var path = window.location.pathname;
+    var parts = path.split('/');
+    var collection = parts[1] === 'collections' && parts[2] ? decodeURIComponent(parts[2]) : '';
+    beacon('Collection Product Clicked', {
+      product_handle: decodeURIComponent(match[1]),
+      product_id: card ? card.getAttribute('data-product-id') : '',
+      sold_out: !!(card && card.hasAttribute('data-sold-out')),
+      list_position: position,
+      collection_handle: collection,
+      list_path: path
+    });
+  }, true);
+
+  document.addEventListener('variant:availability', function (event) {
+    var detail = event.detail || {};
+    beacon('Variant Selected', {
+      product_handle: productHandleFromPath(),
+      variant_id: detail.variant_id || '',
+      variant_title: detail.variant_title || '',
+      variant_available: !!detail.available
+    });
+  });
+
+  document.addEventListener('cart:error', function (event) {
+    var detail = event.detail || {};
+    beacon('Add to Cart Failed', {
+      product_handle: productHandleFromPath(),
+      error: detail.message || 'Could not add to cart'
+    });
+  });
+
+  document.addEventListener('submit', function (event) {
+    var form = event.target;
+    if (!(form instanceof Element) || !form.matches('.product-page__back-in-stock-form')) return;
+    var titleInput = form.querySelector('[data-back-in-stock-title]');
+    beacon('Restock Requested', {
+      product_handle: productHandleFromPath(),
+      product_title: titleInput ? (titleInput.getAttribute('data-back-in-stock-title') || '') : ''
+    });
+  }, true);
 
   phReady(function (posthog) {
     var dnt = navigator.doNotTrack || window.doNotTrack || navigator.msDoNotTrack;
