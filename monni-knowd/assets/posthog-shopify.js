@@ -62,11 +62,18 @@
 
   function safeCapture(event, properties) {
     try {
+      var props = properties || {};
       if (window.posthog && typeof window.posthog.capture === 'function') {
-        window.posthog.capture(event, properties || {});
+        window.posthog.capture(event, props);
         return;
       }
-      queue.push({ event: event, properties: properties || {} });
+      if (typeof window.__monniBeacon === 'function') {
+        var attr = Object.assign({}, bootstrapAttribution(), readUrlAttribution());
+        window.__monniBeacon(event, Object.assign({}, attr, props));
+        ensureSdk();
+        return;
+      }
+      queue.push({ event: event, properties: props });
       ensureSdk();
     } catch (e) {}
   }
